@@ -2,6 +2,13 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import api from "../api";
 
+const TRANSIT_STATUSES = new Set([
+  "In Transit",
+  "Manifest Assigned",
+  "Cleared Customs",
+  "In Transit to Branch",
+]);
+
 function MyPackages() {
   const navigate = useNavigate();
   const [customer, setCustomer] = useState(() => {
@@ -111,9 +118,9 @@ const [rowsPerPage, setRowsPerPage] = useState(10);
     return linksByTracking;
   }, [invoices]);
 
-  const showReadyPackages = () => {
+    const showPackages = (filter) => {
     setSearchTerm("");
-    setStatusFilter("Ready for Pickup");
+    setStatusFilter(filter);
     setCurrentPage(1);
     packageRecordsRef.current?.focus({ preventScroll: true });
     packageRecordsRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -155,11 +162,11 @@ const [rowsPerPage, setRowsPerPage] = useState(10);
           .toLowerCase()
           .includes(searchTerm.toLowerCase());
 
-            const matchesStatus =
+                  const matchesStatus =
         statusFilter === "All" ||
-        (statusFilter === "Ready for Pickup"
-          ? isReadyForPickup(pkg)
-          : pkg.status === statusFilter);
+        (statusFilter === "All In Transit" && TRANSIT_STATUSES.has(pkg.status)) ||
+        (statusFilter === "Ready for Pickup" && isReadyForPickup(pkg)) ||
+        pkg.status === statusFilter;
 
       return matchesSearch && matchesStatus;
     });
@@ -203,13 +210,7 @@ useEffect(() => {
     return {
       total: packages.length,
       atWarehouse: packages.filter((pkg) => pkg.status === "At Warehouse").length,
-      inTransit: packages.filter(
-        (pkg) =>
-          pkg.status === "In Transit" ||
-          pkg.status === "Manifest Assigned" ||
-          pkg.status === "Cleared Customs" ||
-          pkg.status === "In Transit to Branch"
-      ).length,
+            inTransit: packages.filter((pkg) => TRANSIT_STATUSES.has(pkg.status)).length,
       ready: packages.filter(
         (pkg) => pkg.status === "Ready for Pickup" || pkg.readyForPickup === true
       ).length,
@@ -317,16 +318,23 @@ useEffect(() => {
     minHeight: "125px",
   };
 
-  const summaryCard = (value, label, valueColor, bgTone) => (
-    <div
+    const summaryCard = (value, label, valueColor, bgTone, filter) => (
+    <button
+      type="button"
+      onClick={() => showPackages(filter)}
+      aria-pressed={statusFilter === filter}
       style={{
         ...metricCardBase,
         background: `linear-gradient(180deg, ${WHITE}, ${bgTone})`,
+        borderColor: statusFilter === filter ? valueColor : BORDER,
+        font: "inherit",
+        textAlign: "left",
+        cursor: "pointer",
       }}
     >
-      <h2
+      <span
         style={{
-          marginTop: 0,
+          display: "block",
           fontSize: "32px",
           color: valueColor,
           marginBottom: "10px",
@@ -334,9 +342,9 @@ useEffect(() => {
         }}
       >
         {value}
-      </h2>
-      <p style={{ fontWeight: "700", color: "#334155", margin: 0 }}>{label}</p>
-    </div>
+      </span>
+      <span style={{ fontWeight: "700", color: "#334155" }}>{label}</span>
+    </button>
   );
 
   return (
@@ -376,28 +384,11 @@ useEffect(() => {
         </button>
       </div>
 
-      <div className="mypackages-summary-grid">
-        {summaryCard(summary.total, "Total Packages", "#1f3552", "#f8fbff")}
-        {summaryCard(summary.atWarehouse, "At Warehouse", ROYAL_BLUE, "#f2f7ff")}
-        {summaryCard(summary.inTransit, "In Transit", "#f59e0b", "#fff8ea")}
-                <button
-          type="button"
-          onClick={showReadyPackages}
-          aria-pressed={statusFilter === "Ready for Pickup"}
-          style={{
-            ...metricCardBase,
-            background: `linear-gradient(180deg, ${WHITE}, #effcf4)`,
-            font: "inherit",
-            textAlign: "left",
-            cursor: "pointer",
-            borderColor: statusFilter === "Ready for Pickup" ? "#16a34a" : BORDER,
-          }}
-        >
-          <span style={{ display: "block", fontSize: "32px", color: "#16a34a", fontWeight: "800", marginBottom: "10px" }}>
-            {summary.ready}
-          </span>
-          <span style={{ fontWeight: "700", color: "#334155" }}>Ready for Pickup</span>
-        </button>
+            <div className="mypackages-summary-grid">
+        {summaryCard(summary.total, "Total Packages", "#1f3552", "#f8fbff", "All")}
+        {summaryCard(summary.atWarehouse, "At Warehouse", ROYAL_BLUE, "#f2f7ff", "At Warehouse")}
+        {summaryCard(summary.inTransit, "In Transit", "#f59e0b", "#fff8ea", "All In Transit")}
+        {summaryCard(summary.ready, "Ready for Pickup", "#16a34a", "#effcf4", "Ready for Pickup")}
       </div>
 
       <div style={{ ...cardStyle, marginBottom: "20px" }}>
@@ -437,6 +428,7 @@ useEffect(() => {
             <option value="All">All Statuses</option>
             <option value="At Warehouse">At Warehouse</option>
             <option value="Manifest Assigned">Manifest Assigned</option>
+                        <option value="All In Transit">In Transit (All Stages)</option>
             <option value="In Transit">In Transit</option>
             <option value="Cleared Customs">Cleared Customs</option>
             <option value="In Transit to Branch">In Transit to Branch</option>
