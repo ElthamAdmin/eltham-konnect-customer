@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import api from "../api";
 
@@ -9,7 +9,9 @@ function MyPackages() {
     return saved ? JSON.parse(saved) : null;
   });
 
-  const [packages, setPackages] = useState([]);
+    const [packages, setPackages] = useState([]);
+  const [invoices, setInvoices] = useState([]);
+  const packageRecordsRef = useRef(null);
   const [searchTerm, setSearchTerm] = useState("");
   const [statusFilter, setStatusFilter] = useState("All");
   const [loading, setLoading] = useState(true);
@@ -30,13 +32,22 @@ const [rowsPerPage, setRowsPerPage] = useState(10);
       const customerData =
         customer || JSON.parse(localStorage.getItem("ek_customer_data") || "null");
 
-      if (!customerData?.ekonId) {
+            if (!customerData?.ekonId) {
         setPackages([]);
+        setInvoices([]);
         return;
       }
 
-      const res = await api.get("/api/packages/my");
+      const [res, invoiceResponse] = await Promise.all([
+        api.get("/api/packages/my"),
+        api.get("/api/invoices/my").catch((error) => {
+          console.error("Error loading package payment links:", error);
+          return null;
+        }),
+      ]);
+
       const allPackages = res.data.data || [];
+      setInvoices(invoiceResponse?.data?.data || []);
 
       const customerPackages = allPackages.filter(
         (pkg) => pkg.customerEkonId === customerData.ekonId
@@ -55,6 +66,88 @@ const [rowsPerPage, setRowsPerPage] = useState(10);
     fetchPackages();
   }, []);
 
+    const isReadyForPickup = (pkg) =>
+    pkg.status === "Ready for Pickup" || pkg.readyForPickup === true;
+
+  const checkoutLinksByTracking = useMemo(() => {
+    const linksByTracking = new Map();
+
+    for (const invoice of invoices) {
+      const balance = Number(invoice.finalTotal || 0) - Number(invoice.amountPaid || 0);
+
+      if (
+        !["Unpaid", "Partially Paid"].includes(invoice.status) ||
+        !(balance > 0) ||
+        !invoice.paymentLink
+      ) {
+        continue;
+      }
+
+      let checkoutUrl;
+
+      try {
+        checkoutUrl = new URL(invoice.paymentLink);
+      } catch {
+        continue;
+      }
+
+      if (checkoutUrl.protocol !== "https:") continue;
+
+      for (const item of invoice.packages || []) {
+        const tracking = String(item.trackingNumber || "").trim().toUpperCase();
+        if (!tracking) continue;
+
+        const links = linksByTracking.get(tracking) || [];
+        if (!links.some((link) => link.invoiceNumber === invoice.invoiceNumber)) {
+          links.push({
+            invoiceNumber: invoice.invoiceNumber,
+            url: checkoutUrl.href,
+          });
+          linksByTracking.set(tracking, links);
+        }
+      }
+    }
+
+    return linksByTracking;
+  }, [invoices]);
+
+  const showReadyPackages = () => {
+    setSearchTerm("");
+    setStatusFilter("Ready for Pickup");
+    setCurrentPage(1);
+    packageRecordsRef.current?.focus({ preventScroll: true });
+    packageRecordsRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+  };
+
+  const renderPayNow = (pkg) => {
+    if (!isReadyForPickup(pkg)) return null;
+
+    const tracking = String(pkg.trackingNumber || "").trim().toUpperCase();
+    const links = checkoutLinksByTracking.get(tracking) || [];
+
+    return links.map(({ invoiceNumber, url }) => (
+      <div key={invoiceNumber} style={{ marginTop: "8px" }}>
+        <a
+          href={url}
+          target="_blank"
+          rel="noopener noreferrer"
+          aria-label={`Pay invoice ${invoiceNumber} now (opens in a new tab)`}
+          style={{
+            display: "inline-block",
+            padding: "8px 12px",
+            borderRadius: "8px",
+            backgroundColor: "#fbbf24",
+            color: "#172033",
+            fontWeight: "800",
+            textDecoration: "none",
+          }}
+        >
+          {links.length === 1 ? "Pay Now" : `Pay Now · ${invoiceNumber}`}
+        </a>
+      </div>
+    ));
+  };
+
   const filteredPackages = useMemo(() => {
     return packages.filter((pkg) => {
       const matchesSearch =
@@ -62,8 +155,11 @@ const [rowsPerPage, setRowsPerPage] = useState(10);
           .toLowerCase()
           .includes(searchTerm.toLowerCase());
 
-      const matchesStatus =
-        statusFilter === "All" || pkg.status === statusFilter;
+            const matchesStatus =
+        statusFilter === "All" ||
+        (statusFilter === "Ready for Pickup"
+          ? isReadyForPickup(pkg)
+          : pkg.status === statusFilter);
 
       return matchesSearch && matchesStatus;
     });
@@ -284,7 +380,24 @@ useEffect(() => {
         {summaryCard(summary.total, "Total Packages", "#1f3552", "#f8fbff")}
         {summaryCard(summary.atWarehouse, "At Warehouse", ROYAL_BLUE, "#f2f7ff")}
         {summaryCard(summary.inTransit, "In Transit", "#f59e0b", "#fff8ea")}
-        {summaryCard(summary.ready, "Ready for Pickup", "#16a34a", "#effcf4")}
+                <button
+          type="button"
+          onClick={showReadyPackages}
+          aria-pressed={statusFilter === "Ready for Pickup"}
+          style={{
+            ...metricCardBase,
+            background: `linear-gradient(180deg, ${WHITE}, #effcf4)`,
+            font: "inherit",
+            textAlign: "left",
+            cursor: "pointer",
+            borderColor: statusFilter === "Ready for Pickup" ? "#16a34a" : BORDER,
+          }}
+        >
+          <span style={{ display: "block", fontSize: "32px", color: "#16a34a", fontWeight: "800", marginBottom: "10px" }}>
+            {summary.ready}
+          </span>
+          <span style={{ fontWeight: "700", color: "#334155" }}>Ready for Pickup</span>
+        </button>
       </div>
 
       <div style={{ ...cardStyle, marginBottom: "20px" }}>
@@ -345,7 +458,11 @@ useEffect(() => {
           }}
         >
           <div>
-            <h2 style={{ marginTop: 0, marginBottom: "6px", color: TEXT }}>
+                        <h2
+              ref={packageRecordsRef}
+              tabIndex={-1}
+              style={{ marginTop: 0, marginBottom: "6px", color: TEXT, scrollMarginTop: "90px" }}
+            >
               Package Records
             </h2>
             <p style={{ margin: 0, color: MUTED, fontSize: "14px" }}>
@@ -390,8 +507,9 @@ useEffect(() => {
                   {filteredPackages.length > 0 ? (
                     paginatedPackages.map((pkg, index) => (
                       <tr key={pkg._id || index} style={{ backgroundColor: WHITE }}>
-                        <td style={{ fontWeight: "700", color: TEXT, wordBreak: "break-word" }}>
+                                                <td style={{ fontWeight: "700", color: TEXT, wordBreak: "break-word" }}>
                           {pkg.trackingNumber}
+                          {renderPayNow(pkg)}
                         </td>
                                                 <td style={{ overflowWrap: "anywhere", maxWidth: "280px" }}>
                           {pkg.itemDescription?.trim() || "Not available"}
@@ -452,9 +570,10 @@ useEffect(() => {
                       <div style={{ fontSize: "12px", color: MUTED, marginBottom: "4px" }}>
                         Tracking Number
                       </div>
-                      <div style={{ fontWeight: "800", wordBreak: "break-word", color: TEXT }}>
+                                            <div style={{ fontWeight: "800", wordBreak: "break-word", color: TEXT }}>
                         {pkg.trackingNumber}
                       </div>
+                      {renderPayNow(pkg)}
                     </div>
 
                     <div
